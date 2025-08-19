@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Meditation App</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @media print {
+            #auth-container,
+            #controls,
+            #presets,
+            #download-btn,
+            footer {
+                display: none;
+            }
+
+            #guided-meditations .cursor-pointer {
+                border: 1px solid #ccc;
+            }
+
+            body {
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="app" class="container mx-auto p-4">
+        <header class="text-center my-8 flex justify-between items-center">
+            <div></div>
+            <h1 class="text-4xl font-bold">Meditation App</h1>
+            <div id="auth-container">
+                <button id="login-btn" class="bg-indigo-500 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded">Login</button>
+            </div>
+        </header>
+
+        <main>
+            <div id="player" class="my-8">
+                <div id="timer" class="text-6xl font-bold text-center">10:00</div>
+            </div>
+
+            <div id="controls" class="flex justify-center items-center space-x-4 my-8">
+                <button id="play-pause" class="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded">Play</button>
+                <input type="range" id="volume" min="0" max="1" step="0.01" value="1" class="w-1/4">
+            </div>
+
+            <div id="settings" class="my-8">
+                <h2 class="text-2xl font-bold text-center">Settings</h2>
+                <div class="flex justify-center items-center space-x-4 my-4">
+                    <label for="frequency">Frequency (Hz):</label>
+                    <input type="number" id="frequency" value="10" class="border rounded p-1 w-24">
+                </div>
+                <div id="presets" class="flex justify-center items-center space-x-2 my-4">
+                    <button class="preset-btn bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-1 px-2 rounded text-sm" data-freq="3">Delta (1-4 Hz)</button>
+                    <button class="preset-btn bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-1 px-2 rounded text-sm" data-freq="6">Theta (4-8 Hz)</button>
+                    <button class="preset-btn bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-1 px-2 rounded text-sm" data-freq="10">Alpha (8-12 Hz)</button>
+                    <button class="preset-btn bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-1 px-2 rounded text-sm" data-freq="20">Beta (12-30 Hz)</button>
+                    <button class="preset-btn bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-1 px-2 rounded text-sm" data-freq="40">Gamma (30-100 Hz)</button>
+                </div>
+            </div>
+
+            <div id="guided-meditations" class="my-8">
+                <h2 class="text-2xl font-bold text-center">Guided Meditations</h2>
+                <div id="meditation-list" class="flex flex-col items-center space-y-2 my-4">
+                    <!-- Mock data will be injected here -->
+                </div>
+            </div>
+
+            <div id="download" class="text-center my-8">
+                <button id="download-btn" class="bg-green-500 hover:bg-green-700 text-white font-bold py-2 px-4 rounded">Download Audio</button>
+            </div>
+        </main>
+
+        <footer class="text-center my-8">
+            <p>Built with ❤️ and Vanilla JS</p>
+        </footer>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            // --- MOCK FIREBASE ---
+            const mockFirebase = {
+                auth: {
+                    currentUser: null,
+                    onAuthStateChanged: function(callback) {
+                        this._onAuthStateChangedCallback = callback;
+                    },
+                    signInWithPopup: function() {
+                        return new Promise((resolve) => {
+                            this.currentUser = {
+                                uid: 'mock-uid-' + Date.now(),
+                                displayName: 'Mock User',
+                                email: 'mock.user@example.com',
+                            };
+                            if (this._onAuthStateChangedCallback) {
+                                this._onAuthStateChangedCallback(this.currentUser);
+                            }
+                            resolve({ user: this.currentUser });
+                        });
+                    },
+                    signOut: function() {
+                        return new Promise((resolve) => {
+                            this.currentUser = null;
+                            if (this._onAuthStateChangedCallback) {
+                                this._onAuthStateChangedCallback(null);
+                            }
+                            resolve();
+                        });
+                    }
+                },
+                firestore: {
+                    _data: {},
+                    collection: function(path) {
+                        if (!this._data[path]) {
+                            this._data[path] = {};
+                        }
+                        const collectionData = this._data[path];
+                        return {
+                            add: function(doc) {
+                                const id = 'mock-doc-' + Date.now();
+                                collectionData[id] = doc;
+                                return Promise.resolve({ id });
+                            },
+                            get: function() {
+                                return Promise.resolve({
+                                    docs: Object.keys(collectionData).map(id => ({
+                                        id,
+                                        data: () => collectionData[id]
+                                    }))
+                                });
+                            }
+                        }
+                    }
+                }
+            };
+
+            // --- STATE MANAGEMENT ---
+            const state = {
+                user: null,
+                isPlaying: false,
+                timerValue: 600, // 10 minutes in seconds
+                volume: 1.0,
+                frequency: 10,
+                timerInterval: null,
+                audioContext: null,
+                oscillator: null,
+                gainNode: null,
+                pulseInterval: null,
+                nextPulseTime: 0,
+            };
+
+            // --- DOM ELEMENTS ---
+            const ui = {
+                authContainer: document.getElementById('auth-container'),
+                timerDisplay: document.getElementById('timer'),
+                playPauseBtn: document.getElementById('play-pause'),
+                volumeSlider: document.getElementById('volume'),
+                frequencyInput: document.getElementById('frequency'),
+                presetBtns: document.querySelectorAll('.preset-btn'),
+                meditationList: document.getElementById('meditation-list'),
+                downloadBtn: document.getElementById('download-btn'),
+            };
+
+            // --- AUDIO FUNCTIONS ---
+            const audioUtils = {
+                writeString: (view, offset, string) => {
+                    for (let i = 0; i < string.length; i++) {
+                        view.setUint8(offset + i, string.charCodeAt(i));
+                    }
+                },
+                floatTo16BitPCM: (output, offset, input) => {
+                    for (let i = 0; i < input.length; i++, offset += 2) {
+                        const s = Math.max(-1, Math.min(1, input[i]));
+                        output.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+                    }
+                },
+                encodeWAV: (samples, sampleRate) => {
+                    const buffer = new ArrayBuffer(44 + samples.length * 2);
+                    const view = new DataView(buffer);
+
+                    /* RIFF identifier */
+                    audioUtils.writeString(view, 0, 'RIFF');
+                    /* RIFF chunk length */
+                    view.setUint32(4, 36 + samples.length * 2, true);
+                    /* RIFF type */
+                    audioUtils.writeString(view, 8, 'WAVE');
+                    /* format chunk identifier */
+                    audioUtils.writeString(view, 12, 'fmt ');
+                    /* format chunk length */
+                    view.setUint32(16, 16, true);
+                    /* sample format (raw) */
+                    view.setUint16(20, 1, true);
+                    /* channel count */
+                    view.setUint16(22, 1, true);
+                    /* sample rate */
+                    view.setUint32(24, sampleRate, true);
+                    /* byte rate (sample rate * block align) */
+                    view.setUint32(28, sampleRate * 2, true);
+                    /* block align (channel count * bytes per sample) */
+                    view.setUint16(32, 2, true);
+                    /* bits per sample */
+                    view.setUint16(34, 16, true);
+                    /* data chunk identifier */
+                    audioUtils.writeString(view, 36, 'data');
+                    /* data chunk length */
+                    view.setUint32(40, samples.length * 2, true);
+
+                    audioUtils.floatTo16BitPCM(view, 44, samples);
+
+                    return view;
+                },
+                 createIsochronicTone: (frequency, duration, sampleRate = 44100) => {
+                    const totalSamples = Math.floor(sampleRate * duration);
+                    const samples = new Float32Array(totalSamples);
+                    const pulseDurationInSamples = Math.floor(sampleRate / frequency);
+
+                    for (let i = 0; i < totalSamples; i++) {
+                        const pulseNumber = Math.floor(i / pulseDurationInSamples);
+                        const timeInPulse = (i % pulseDurationInSamples) / sampleRate;
+
+                        // Generate a short sine wave burst for the pulse
+                        if (timeInPulse < (0.1 / frequency)) { // very short burst
+                             samples[i] = Math.sin(2 * Math.PI * 200 * timeInPulse); // 200Hz carrier tone for the pulse
+                        } else {
+                            samples[i] = 0; // Silence between pulses
+                        }
+                    }
+                    return samples;
+                }
+            };
+
+            // --- GUIDED MEDITATIONS ---
+            const guidedMeditations = {
+                mockData: [
+                    { id: 1, title: '5-Minute Mindful Breathing', duration: 300, audioUrl: '#' },
+                    { id: 2, title: '10-Minute Body Scan', duration: 600, audioUrl: '#' },
+                    { id: 3, title: '15-Minute Gratitude Meditation', duration: 900, audioUrl: '#' },
+                ],
+                loadMeditations: () => {
+                    ui.meditationList.innerHTML = guidedMeditations.mockData.map(meditation => `
+                        <div class="p-2 border rounded cursor-pointer hover:bg-gray-100" data-id="${meditation.id}">
+                            <h3 class="font-bold">${meditation.title}</h3>
+                            <p>${meditation.duration / 60} minutes</p>
+                        </div>
+                    `).join('');
+                },
+                selectMeditation: (id) => {
+                    const meditation = guidedMeditations.mockData.find(m => m.id === id);
+                    if (meditation) {
+                        if(state.isPlaying) {
+                            playerFunctions.stopAudio();
+                        }
+                        state.timerValue = meditation.duration;
+                        playerFunctions.updateTimerDisplay();
+                        console.log(`Selected guided meditation: ${meditation.title}`);
+                        // In a real app, we would load and play the audio from meditation.audioUrl
+                        // For this mock, we'll just set the timer.
+                    }
+                }
+            };
+
+            // --- PLAYER FUNCTIONS ---
+            const playerFunctions = {
+                startAudio: () => {
+                    console.log('startAudio called. audioContext is:', state.audioContext);
+                    if (state.audioContext) return;
+
+                    state.audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                    console.log('AudioContext created successfully.');
+
+                    // --- UI Update First ---
+                    state.isPlaying = true;
+                    ui.playPauseBtn.textContent = 'Pause';
+                    console.log('Button text set to Pause');
+                    playerFunctions.startTimer();
+                    console.log('Timer started');
+
+                    state.oscillator = state.audioContext.createOscillator();
+                    state.gainNode = state.audioContext.createGainNode();
+
+                    state.oscillator.connect(state.gainNode);
+                    state.gainNode.connect(state.audioContext.destination);
+
+                    state.oscillator.frequency.value = 200; // Carrier tone
+                    state.gainNode.gain.value = 0;
+                    state.nextPulseTime = state.audioContext.currentTime;
+
+                    playerFunctions.setIsochronicFrequency(state.frequency);
+
+                    state.oscillator.start();
+                    playerFunctions.startTimer();
+                },
+                stopAudio: () => {
+                    if (!state.audioContext) return;
+
+                    if (state.pulseInterval) {
+                        clearInterval(state.pulseInterval);
+                        state.pulseInterval = null;
+                    }
+                    state.oscillator.stop();
+                    playerFunctions.stopTimer();
+                    state.audioContext.close().then(() => {
+                        state.audioContext = null;
+                        state.oscillator = null;
+                        state.gainNode = null;
+                    });
+                    state.isPlaying = false;
+                    ui.playPauseBtn.textContent = 'Play';
+                },
+                togglePlayPause: () => {
+                    if (state.isPlaying) {
+                        playerFunctions.stopAudio();
+                    } else {
+                        playerFunctions.startAudio();
+                    }
+                },
+                setVolume: (volume) => {
+                    state.volume = volume;
+                    if (state.gainNode) {
+                        // This is a simplification. Real volume control on isochronic tones is more complex.
+                        // We'll adjust the overall gain, which affects the perceived loudness.
+                    }
+                },
+                setIsochronicFrequency: (freq) => {
+                    state.frequency = freq;
+                    ui.frequencyInput.value = freq;
+
+                    if (state.gainNode) {
+                        const pulseDuration = 1 / freq;
+                        const pulseAttackTime = 0.01;
+
+                        const scheduleNextChunk = () => {
+                            if (!state.isPlaying) {
+                                if(state.pulseInterval) clearInterval(state.pulseInterval);
+                                return;
+                            }
+                            // Schedule pulses for the next second
+                            const scheduleUntil = state.audioContext.currentTime + 1.0;
+                            while (state.nextPulseTime < scheduleUntil) {
+                                state.gainNode.gain.setValueAtTime(0, state.nextPulseTime);
+                                state.gainNode.gain.linearRampToValueAtTime(state.volume, state.nextPulseTime + pulseAttackTime);
+                                state.gainNode.gain.setValueAtTime(state.volume, state.nextPulseTime + pulseDuration / 2);
+                                state.gainNode.gain.linearRampToValueAtTime(0, state.nextPulseTime + pulseDuration);
+                                state.nextPulseTime += pulseDuration;
+                            }
+                        };
+
+                        if (state.pulseInterval) {
+                            clearInterval(state.pulseInterval);
+                        }
+
+                        state.gainNode.gain.cancelScheduledValues(state.audioContext.currentTime);
+                        state.nextPulseTime = state.audioContext.currentTime;
+
+                        scheduleNextChunk();
+                        state.pulseInterval = setInterval(scheduleNextChunk, 500);
+                    }
+                },
+                updateTimerDisplay: () => {
+                    const minutes = Math.floor(state.timerValue / 60);
+                    const seconds = state.timerValue % 60;
+                    ui.timerDisplay.textContent = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+                },
+                startTimer: () => {
+                    if (state.timerInterval) return;
+                    state.timerInterval = setInterval(() => {
+                        state.timerValue--;
+                        playerFunctions.updateTimerDisplay();
+                        if (state.timerValue <= 0) {
+                            playerFunctions.stopAudio();
+                            playerFunctions.stopTimer();
+                            playerFunctions.saveSession();
+                            // Reset timer for next session
+                            state.timerValue = 600;
+                            playerFunctions.updateTimerDisplay();
+                        }
+                    }, 1000);
+                },
+                stopTimer: () => {
+                    clearInterval(state.timerInterval);
+                    state.timerInterval = null;
+                },
+                saveSession: () => {
+                    if (state.user) {
+                        const session = {
+                            userId: state.user.uid,
+                            duration: 600, // For now, fixed duration
+                            frequency: state.frequency,
+                            timestamp: new Date()
+                        };
+                        mockFirebase.firestore.collection('meditationSessions').add(session)
+                            .then(docRef => {
+                                console.log('Session saved with ID: ', docRef.id);
+                            })
+                            .catch(error => {
+                                console.error('Error saving session: ', error);
+                            });
+                    }
+                }
+            };
+
+            // --- AUTH FUNCTIONS ---
+            const updateAuthUI = (user) => {
+                if (user) {
+                    state.user = user;
+                    ui.authContainer.innerHTML = `
+                        <div class="flex items-center">
+                            <span class="mr-4">Welcome, ${user.displayName}</span>
+                            <button id="logout-btn" class="bg-red-500 hover:bg-red-700 text-white font-bold py-2 px-4 rounded">Logout</button>
+                        </div>
+                    `;
+                    document.getElementById('logout-btn').addEventListener('click', () => {
+                        mockFirebase.auth.signOut();
+                    });
+                } else {
+                    state.user = null;
+                    ui.authContainer.innerHTML = `
+                        <button id="login-btn" class="bg-indigo-500 hover:bg-indigo-700 text-white font-bold py-2 px-4 rounded">Login</button>
+                    `;
+                    document.getElementById('login-btn').addEventListener('click', () => {
+                        mockFirebase.auth.signInWithPopup();
+                    });
+                }
+            };
+
+            // --- EVENT LISTENERS ---
+            const setupEventListeners = () => {
+                mockFirebase.auth.onAuthStateChanged(updateAuthUI);
+
+                // Initial call to setup login button
+                updateAuthUI(null);
+
+                ui.playPauseBtn.addEventListener('click', playerFunctions.togglePlayPause);
+
+                ui.volumeSlider.addEventListener('input', (e) => {
+                    playerFunctions.setVolume(parseFloat(e.target.value));
+                });
+
+                ui.frequencyInput.addEventListener('change', (e) => {
+                    const freq = parseFloat(e.target.value);
+                    if (!isNaN(freq) && freq > 0) {
+                        playerFunctions.setIsochronicFrequency(freq);
+                    }
+                });
+
+                ui.presetBtns.forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const freq = parseFloat(btn.dataset.freq);
+                        playerFunctions.setIsochronicFrequency(freq);
+                    });
+                });
+
+                ui.downloadBtn.addEventListener('click', () => {
+                    const samples = audioUtils.createIsochronicTone(state.frequency, state.timerValue);
+                    const wavData = audioUtils.encodeWAV(samples, 44100);
+                    const blob = new Blob([wavData], { type: 'audio/wav' });
+                    const url = URL.createObjectURL(blob);
+
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `meditation_${state.frequency}Hz_${state.timerValue}s.wav`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                });
+
+                ui.meditationList.addEventListener('click', (e) => {
+                    const meditationItem = e.target.closest('[data-id]');
+                    if (meditationItem) {
+                        const id = parseInt(meditationItem.dataset.id, 10);
+                        guidedMeditations.selectMeditation(id);
+                    }
+                });
+            };
+
+            // --- INITIALIZATION ---
+            const init = () => {
+                playerFunctions.updateTimerDisplay();
+                guidedMeditations.loadMeditations();
+                console.log('App initialized');
+                setupEventListeners();
+            };
+
+            init();
+        });
+    </script>
+</body>
+</html>
